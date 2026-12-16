@@ -4,6 +4,7 @@
  * in Netlify / local .env. Service role is server-only and bypasses RLS.
  */
 const { createClient } = require("@supabase/supabase-js");
+const { weekScopeLabel } = require("./_lib/week-label");
 
 const GLOBAL_CLIENT_KEY = "__cfb_supabase_client__";
 const DEFAULT_SUPABASE_URL = "https://nkxitcvsqnmcsvvkndyx.supabase.co";
@@ -1060,7 +1061,7 @@ async function getLeaderboard({
         .maybeSingle();
       dbError(weekErr);
       if (weekRow) {
-        scopeLabel = `Week ${weekRow.week_number} (${weekRow.season_year})`;
+        scopeLabel = weekScopeLabel(weekRow.week_number, weekRow.season_year);
         filterYear = Number(weekRow.season_year);
       } else {
         scopeLabel = "This Week";
