@@ -259,42 +259,96 @@ async function fetchEspnJsonWithRetry(url, opts) {
  * Resolve ESPN calendar start/end for a season week.
  * Returns { startDate, endDate, label, dates: YYYYMMDD[] } or null.
  */
-async function resolveWeekDateRange({ year, week, seasonType }) {
+function calendarEntriesFromProbe(body, espnType) {
+  const calendar = body?.leagues?.[0]?.calendar;
+  const buckets = Array.isArray(calendar) ? calendar : [];
+  const seasonBucket =
+    buckets.find((b) => String(b.value) === String(espnType)) ||
+    (Number(espnType) === 2
+      ? buckets.find((b) => /regular/i.test(String(b.label || "")))
+      : null) ||
+    (Number(espnType) === 3
+      ? buckets.find((b) => /postseason|bowl|playoff/i.test(String(b.label || "")))
+      : null) ||
+    null;
+  return Array.isArray(seasonBucket?.entries) ? seasonBucket.entries : [];
+}
+
+async function loadSeasonCalendarEntries({ year, seasonType }) {
   const espnType = espnSeasonType(seasonType);
   const probe = await fetchEspnJsonWithRetry(
     `${ESPN_SB}?seasontype=${espnType}&dates=${year}&groups=80&limit=1`
   );
   if (!probe.ok) {
-    // Try web host once for calendar only.
     const web = await fetchEspnJsonWithRetry(
       `${ESPN_SB_WEB}?seasontype=${espnType}&dates=${year}&groups=80&limit=1`
     );
-    if (!web.ok) return { window: null, probeStatus: probe.status };
-    probe.body = web.body;
-    probe.ok = true;
-    probe.status = web.status;
+    if (!web.ok) return { entries: [], probeStatus: probe.status };
+    return {
+      entries: calendarEntriesFromProbe(web.body, espnType),
+      probeStatus: web.status,
+    };
   }
-  const calendar = probe.body?.leagues?.[0]?.calendar;
-  const buckets = Array.isArray(calendar) ? calendar : [];
-  const seasonBucket =
-    buckets.find((b) => String(b.value) === String(espnType)) ||
-    buckets.find((b) => /regular/i.test(String(b.label || ""))) ||
-    null;
-  const entries = Array.isArray(seasonBucket?.entries) ? seasonBucket.entries : [];
+  return {
+    entries: calendarEntriesFromProbe(probe.body, espnType),
+    probeStatus: probe.status,
+  };
+}
+
+function windowFromCalendarEntry(entry, week, maxDays) {
+  if (!entry?.startDate || !entry?.endDate) return null;
+  const dates = eachYmdInclusive(entry.startDate, entry.endDate, maxDays);
+  if (!dates.length) return null;
+  return {
+    startDate: entry.startDate,
+    endDate: entry.endDate,
+    label: entry.label || (week != null ? `Week ${week}` : "Postseason"),
+    dates,
+  };
+}
+
+async function resolveWeekDateRange({ year, week, seasonType }) {
+  const { entries, probeStatus } = await loadSeasonCalendarEntries({ year, seasonType });
   const entry =
     entries.find((e) => Number(e.value) === Number(week)) ||
     entries.find((e) => String(e.label || "").toLowerCase() === `week ${week}`);
-  if (!entry) return { window: null, probeStatus: probe.status };
-  const dates = eachYmdInclusive(entry.startDate, entry.endDate, 14);
-  return {
-    window: {
-      startDate: entry.startDate,
-      endDate: entry.endDate,
-      label: entry.label || `Week ${week}`,
-      dates,
-    },
-    probeStatus: probe.status,
-  };
+  const window = entry ? windowFromCalendarEntry(entry, week, 14) : null;
+  if (!window) return { window: null, probeStatus };
+  return { window, probeStatus };
+}
+
+/** Every postseason calendar window (bowls, playoff rounds), capped. */
+async function resolvePostseasonDateRanges({ year }) {
+  const { entries, probeStatus } = await loadSeasonCalendarEntries({
+    year,
+    seasonType: "postseason",
+  });
+  const windows = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    const window = windowFromCalendarEntry(entry, entry.value, 16);
+    if (!window) continue;
+    window.dates = window.dates.filter((d) => {
+      if (seen.has(d)) return false;
+      if (seen.size >= 48) return false;
+      seen.add(d);
+      return true;
+    });
+    if (window.dates.length) windows.push(window);
+    if (seen.size >= 48) break;
+  }
+  return { windows, probeStatus };
+}
+
+function espnEventName(evt, comp) {
+  const notes = Array.isArray(comp?.notes) ? comp.notes : [];
+  for (const note of notes) {
+    const headline = note?.headline || note?.text;
+    if (headline) return String(headline).trim();
+  }
+  const name = evt?.name != null ? String(evt.name).trim() : "";
+  if (name && !/\bat\b|@/i.test(name)) return name;
+  return null;
 }
 
 function mapEspnEventToAdminGame(evt, confById) {
@@ -373,6 +427,7 @@ function mapEspnEventToAdminGame(evt, confById) {
           : /cancel/i.test(String(status.name || ""))
             ? "canceled"
             : "scheduled",
+    event_name: espnEventName(evt, comp),
     source: "espn",
   };
 }
@@ -451,8 +506,12 @@ async function getWeeklyGames({
   seasonType = "regular",
   classification = "fbs",
   refresh = false,
+  allPostseason = false,
 } = {}) {
-  const cacheKey = `espn:${year}:${week}:${seasonType}:${classification || "all"}`;
+  const loadAllPostseason =
+    Boolean(allPostseason) ||
+    (String(seasonType).toLowerCase() === "postseason" && Number(week) === 0);
+  const cacheKey = `espn:${year}:${loadAllPostseason ? "all-post" : week}:${seasonType}:${classification || "all"}`;
   if (!refresh) {
     const hit = scheduleCache.get(cacheKey);
     if (hit && Date.now() - hit.at < CACHE_TTL_MS && hit.payload?.games?.length) {
@@ -492,15 +551,31 @@ async function getWeeklyGames({
 
   // Strategy A (preferred): ESPN calendar window → per-day dates=YYYYMMDD
   // Note: hyphenated dates=start-end returns HTTP 400 on this endpoint.
-  const { window, probeStatus } = await resolveWeekDateRange({
-    year,
-    week,
-    seasonType,
-  });
-  if (window?.dates?.length) {
-    requestRange = `${window.dates[0]}..${window.dates[window.dates.length - 1]} (${window.label})`;
+  // Postseason "all" unions every bowl/playoff calendar window.
+  let dateList = [];
+  let probeStatus = null;
+  if (loadAllPostseason) {
+    const resolved = await resolvePostseasonDateRanges({ year });
+    probeStatus = resolved.probeStatus;
+    const labels = [];
+    for (const window of resolved.windows) {
+      dateList.push(...window.dates);
+      labels.push(window.label);
+    }
+    if (dateList.length) {
+      requestRange = `${dateList[0]}..${dateList[dateList.length - 1]} (${labels.join(", ")})`;
+    }
+  } else {
+    const resolved = await resolveWeekDateRange({ year, week, seasonType });
+    probeStatus = resolved.probeStatus;
+    if (resolved.window?.dates?.length) {
+      dateList = resolved.window.dates;
+      requestRange = `${dateList[0]}..${dateList[dateList.length - 1]} (${resolved.window.label})`;
+    }
+  }
+  if (dateList.length) {
     dataLog("Request range:", requestRange);
-    for (const ymd of window.dates) {
+    for (const ymd of dateList) {
       for (const group of groups) {
         const params = new URLSearchParams({
           dates: ymd,
@@ -526,8 +601,33 @@ async function getWeeklyGames({
     );
   }
 
+  if (!byId.size && loadAllPostseason) {
+    for (let postWeek = 1; postWeek <= 6; postWeek += 1) {
+      for (const group of groups) {
+        const params = new URLSearchParams({
+          seasontype: "3",
+          week: String(postWeek),
+          dates: String(year),
+          limit: "300",
+        });
+        if (group != null) params.set("groups", String(group));
+        const url = `${ESPN_SB}?${params}`;
+        const res = await fetchEspnJsonWithRetry(url);
+        if (!res.ok) {
+          diagnostics.push(`postseason week ${postWeek} group(${group}): HTTP ${res.status}`);
+          continue;
+        }
+        ingest(res.body, {
+          label: `postseason-week(${postWeek})+group(${group})`,
+          requireWeekMatch: false,
+        });
+      }
+    }
+    if (byId.size) strategy = "postseason-weeks";
+  }
+
   // Strategy B: week + seasontype (+ dates=year for season disambiguation)
-  if (!byId.size) {
+  if (!byId.size && !loadAllPostseason) {
     for (const group of groups) {
       const params = new URLSearchParams({
         seasontype: String(espnType),
@@ -627,6 +727,7 @@ async function getWeeklyGames({
 module.exports = {
   formatEspnDate,
   resolveWeekDateRange,
+  resolvePostseasonDateRanges,
   getWeeklyGames,
   buildAdminPayloadFromEspnEvents,
   mapEspnEventToAdminGame,

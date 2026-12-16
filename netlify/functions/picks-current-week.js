@@ -1,4 +1,5 @@
 const { loadCurrentWeek, loadPreviousWeek } = require("./db");
+const { weekDisplayLabel, isPostseasonWeekNumber } = require("./_lib/week-label");
 
 function json(statusCode, body, extraHeaders = {}) {
   return {
@@ -14,6 +15,7 @@ function json(statusCode, body, extraHeaders = {}) {
 
 function weekPayload(w) {
   if (!w) return null;
+  const postseason = isPostseasonWeekNumber(w.week_number);
   return {
     id: w.id,
     week_number: w.week_number,
@@ -21,6 +23,8 @@ function weekPayload(w) {
     start_date: w.start_date,
     end_date: w.end_date,
     is_completed: Boolean(w.is_completed),
+    label: weekDisplayLabel(w.week_number),
+    season_type: postseason ? "postseason" : "regular",
   };
 }
 

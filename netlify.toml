@@ -178,6 +178,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/admin/set-postseason-week"
+  to = "/.netlify/functions/admin-set-postseason-week"
+  status = 200
+
+[[redirects]]
   from = "/api/admin/weeks"
   to = "/.netlify/functions/admin-weeks"
   status = 200

@@ -924,6 +924,21 @@
       </div>
       <div id="gradePicksStatus" style="margin-top:0.5rem;"></div>
 
+      <div class="admin-step" style="margin-top:0.85rem;">
+        <div class="admin-step-head">
+          <span class="admin-step-num">★</span>
+          <h3>Postseason</h3>
+        </div>
+        <p class="section-lead" style="margin-top:0;">
+          Switch Weekly Picks to a postseason slate, load every bowl and playoff game, then check the ones users should pick and save.
+        </p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" onclick="setPostseasonCurrentWeek(false)">Set current week to postseason</button>
+          <button type="button" class="btn btn-secondary" onclick="setPostseasonCurrentWeek(true)">New postseason round</button>
+        </div>
+        <div id="postseasonWeekStatus"></div>
+      </div>
+
       <details class="admin-details">
         <summary>Create a new week</summary>
         <div class="form-row-3" style="margin-top:0.5rem;">
@@ -958,7 +973,7 @@
           </div>
           <div class="form-group">
             <label>Season type</label>
-            <select id="cfbdSeasonType">
+            <select id="cfbdSeasonType" onchange="syncPostseasonFetchUi()">
               <option value="regular" selected>regular</option>
               <option value="postseason">postseason</option>
             </select>
@@ -985,6 +1000,10 @@
             <button type="button" class="btn btn-primary" onclick="fetchCfbdGames()">Fetch games</button>
           </div>
         </div>
+        <label id="cfbdAllPostseasonWrap" style="display:none; align-items:center; gap:0.5rem; margin:0.35rem 0 0.6rem; color:#f5deb3;">
+          <input type="checkbox" id="cfbdAllPostseason" checked>
+          Load every postseason game (bowls and playoff), then pick the slate below
+        </label>
 
         <div class="cfbd-fetch-scope">
           <div class="cfbd-fetch-scope-row">
@@ -2309,7 +2328,7 @@
         const sel = document.getElementById('weekSelect');
         const prev = sel.value;
         sel.innerHTML = weeks.length
-          ? weeks.map(w => `<option value="${w.id}" data-week="${w.week_number}" data-season="${w.season_year}">ID ${w.id} — Week ${w.week_number}, ${w.season_year}</option>`).join('')
+          ? weeks.map(w => `<option value="${w.id}" data-week="${w.week_number}" data-season="${w.season_year}">ID ${w.id} — ${escapeHtml(adminWeekLabel(w.week_number))}, ${w.season_year}</option>`).join('')
           : '<option value="">(no weeks yet)</option>';
         if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
         else if (activeWeekNorm && [...sel.options].some(o => o.value === String(activeWeekNorm.id))) {
@@ -2346,7 +2365,7 @@
           <div class="week-hero">
             <div>
               <p class="week-hero-label">Currently live on Weekly Picks</p>
-              <p class="week-hero-title">Week ${activeWeekNorm.weekNumber}, ${activeWeekNorm.seasonYear}</p>
+              <p class="week-hero-title">${escapeHtml(adminWeekLabel(activeWeekNorm.weekNumber))}, ${activeWeekNorm.seasonYear}</p>
               <p class="week-hero-meta">Database week ID ${activeWeekNorm.id}</p>
             </div>
             <span class="week-hero-badge">Active</span>
@@ -2501,6 +2520,22 @@
       return '<span class="cfbd-logo-fallback" aria-hidden="true"></span>';
     }
 
+    function adminWeekLabel(weekNumber) {
+      const n = Number(weekNumber);
+      if (!Number.isFinite(n) || n < 1) return 'This Week';
+      if (n >= 16 && n <= 20) {
+        const round = n - 15;
+        return round <= 1 ? 'Postseason' : `Postseason ${round}`;
+      }
+      return `Week ${n}`;
+    }
+
+    function syncPostseasonFetchUi() {
+      const type = document.getElementById('cfbdSeasonType')?.value || 'regular';
+      const wrap = document.getElementById('cfbdAllPostseasonWrap');
+      if (wrap) wrap.style.display = type === 'postseason' ? 'flex' : 'none';
+    }
+
     function syncCfbdWeekFromSelection() {
       const sel = document.getElementById('weekSelect');
       const opt = sel?.selectedOptions?.[0];
@@ -2509,6 +2544,56 @@
       const season = opt.getAttribute('data-season');
       if (season) document.getElementById('cfbdSeasonYear').value = season;
       if (week) document.getElementById('cfbdWeekNumber').value = week;
+      const n = Number(week);
+      if (n >= 16 && n <= 20) {
+        const typeEl = document.getElementById('cfbdSeasonType');
+        const allEl = document.getElementById('cfbdAllPostseason');
+        if (typeEl) typeEl.value = 'postseason';
+        if (allEl) allEl.checked = true;
+      }
+      syncPostseasonFetchUi();
+    }
+
+    async function setPostseasonCurrentWeek(newRound) {
+      const status = document.getElementById('postseasonWeekStatus');
+      const season_year = parseInt(document.getElementById('cfbdSeasonYear').value, 10)
+        || parseInt(document.getElementById('createSeasonYear').value, 10);
+      if (!Number.isFinite(season_year)) {
+        if (status) status.innerHTML = '<div class="status-message status-error">Set a season year first.</div>';
+        return;
+      }
+      if (status) status.innerHTML = '<div class="loading">Setting postseason week…</div>';
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/set-postseason-week`, {
+          method: 'POST',
+          headers: adminAuthHeaders(true),
+          body: JSON.stringify({ season_year, new_round: Boolean(newRound) }),
+        });
+        if (checkAdminFetch(res)) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || res.statusText);
+        document.getElementById('cfbdSeasonYear').value = season_year;
+        document.getElementById('cfbdSeasonType').value = 'postseason';
+        const allEl = document.getElementById('cfbdAllPostseason');
+        if (allEl) allEl.checked = true;
+        syncPostseasonFetchUi();
+        await loadCurrentWeek();
+        await refreshWeeks();
+        if (data.week?.id) {
+          document.getElementById('weekSelect').value = String(data.week.id);
+          syncCfbdWeekFromSelection();
+          loadSavedGamesForSelection();
+        }
+        if (status) {
+          status.innerHTML =
+            `<div class="status-message status-success">${escapeHtml(data.message || 'Postseason is the current week.')} Check the games you want, then save.</div>`;
+        }
+        await fetchCfbdGames();
+      } catch (e) {
+        if (status) {
+          status.innerHTML = `<div class="status-message status-error">${escapeHtml(e.message || 'Could not set postseason week')}</div>`;
+        }
+      }
     }
 
     function initAdminJumpNav() {
@@ -2762,7 +2847,7 @@
      * Preferred: calendar window → per-day dates=YYYYMMDD (hyphen ranges return 400).
      * Fallback: week + seasontype.
      */
-    async function fetchEspnScoreboardBrowser({ year, week, seasonType, classification }) {
+    async function fetchEspnScoreboardBrowser({ year, week, seasonType, classification, allPostseason }) {
       const espnType = espnSeasonTypeAdmin(seasonType);
       const groups = espnGroupsAdmin(classification);
       const byId = new Map();
@@ -2805,17 +2890,33 @@
       const buckets = Array.isArray(calendar) ? calendar : [];
       const seasonBucket =
         buckets.find((b) => String(b.value) === String(espnType)) ||
-        buckets.find((b) => /regular/i.test(String(b.label || ''))) ||
+        (espnType === 3
+          ? buckets.find((b) => /postseason|bowl|playoff/i.test(String(b.label || '')))
+          : buckets.find((b) => /regular/i.test(String(b.label || '')))) ||
         null;
       const entries = Array.isArray(seasonBucket?.entries) ? seasonBucket.entries : [];
-      const entry =
-        entries.find((e) => Number(e.value) === Number(week)) ||
-        entries.find((e) => String(e.label || '').toLowerCase() === `week ${week}`);
-      if (entry?.startDate && entry?.endDate) {
-        const dates = eachYmdInclusiveAdmin(entry.startDate, entry.endDate, 14);
-        requestRange = `${dates[0] || '?'}..${dates[dates.length - 1] || '?'} (${entry.label || 'Week ' + week})`;
-        diagnostics.push(`browser calendar ${requestRange}`);
+      const wanted = allPostseason
+        ? entries.filter((e) => e?.startDate && e?.endDate)
+        : [
+            entries.find((e) => Number(e.value) === Number(week)) ||
+              entries.find((e) => String(e.label || '').toLowerCase() === `week ${week}`),
+          ].filter(Boolean);
+      const seenDates = new Set();
+      const dateJobs = [];
+      for (const entry of wanted) {
+        const dates = eachYmdInclusiveAdmin(entry.startDate, entry.endDate, allPostseason ? 16 : 14);
         for (const ymd of dates) {
+          if (seenDates.has(ymd) || seenDates.size >= 48) continue;
+          seenDates.add(ymd);
+          dateJobs.push(ymd);
+        }
+      }
+      if (dateJobs.length) {
+        requestRange = `${dateJobs[0]}..${dateJobs[dateJobs.length - 1]} (${
+          allPostseason ? 'all postseason' : wanted[0]?.label || 'Week ' + week
+        })`;
+        diagnostics.push(`browser calendar ${requestRange}`);
+        for (const ymd of dateJobs) {
           for (const group of groups) {
             const params = new URLSearchParams({ dates: ymd, limit: '300' });
             if (group != null) params.set('groups', String(group));
@@ -2830,8 +2931,27 @@
         diagnostics.push('browser calendar: week window not found');
       }
 
+      if (!byId.size && allPostseason) {
+        for (let postWeek = 1; postWeek <= 6; postWeek += 1) {
+          for (const group of groups) {
+            const params = new URLSearchParams({
+              seasontype: '3',
+              week: String(postWeek),
+              dates: String(year),
+              limit: '300',
+            });
+            if (group != null) params.set('groups', String(group));
+            await pull(params, {
+              label: `browser postseason week ${postWeek}+group(${group ?? 'none'})`,
+              requireWeekMatch: false,
+            });
+          }
+        }
+        if (byId.size) strategy = 'postseason-weeks';
+      }
+
       // B) Week-param fallback
-      if (!byId.size) {
+      if (!byId.size && !allPostseason) {
         for (const group of groups) {
           const params = new URLSearchParams({
             seasontype: String(espnType),
@@ -2878,6 +2998,7 @@
         const competitors = Array.isArray(comp?.competitors) ? comp.competitors : [];
         return {
           id: evt?.id,
+          name: evt?.name,
           date: evt?.date,
           week: evt?.week ? { number: evt.week.number } : undefined,
           status: evt?.status
@@ -2887,6 +3008,9 @@
             ? [
                 {
                   date: comp.date,
+                  notes: Array.isArray(comp.notes)
+                    ? comp.notes.slice(0, 2).map((n) => ({ headline: n.headline || n.text || '' }))
+                    : undefined,
                   venue: comp.venue ? { fullName: comp.venue.fullName } : undefined,
                   odds: Array.isArray(comp.odds)
                     ? comp.odds.map((o) => ({
@@ -3019,11 +3143,15 @@
     }) {
       document.getElementById('cfbdFetchStatus').innerHTML =
         '<div class="loading">Loading ESPN schedule from browser…</div>';
+      const allPostseason =
+        season_type === 'postseason' &&
+        Boolean(document.getElementById('cfbdAllPostseason')?.checked);
       const { events, diagnostics, requestRange, strategy } = await fetchEspnScoreboardBrowser({
         year: season_year,
         week: week_number,
         seasonType: season_type,
         classification,
+        allPostseason,
       });
       if (!events.length) {
         throw new Error(
@@ -3089,6 +3217,9 @@
           }
         }
 
+        const allPostseason =
+          season_type === 'postseason' &&
+          Boolean(document.getElementById('cfbdAllPostseason')?.checked);
         const q = new URLSearchParams({
           season_year,
           week_number,
@@ -3097,6 +3228,7 @@
           source,
           refresh: '1',
         });
+        if (allPostseason) q.set('all_postseason', '1');
         const res = await fetch(`${API_BASE}/api/admin/cfbd-games?${q}`, {
           headers: adminAuthHeaders(false),
         });
@@ -3178,7 +3310,7 @@
             ${teamLogoHtml(g.home_team_logo_url, g.home_team_name)}
           </div>
           <div>
-            <div class="cfbd-matchup">${awayRank}${escapeHtml(g.away_team_name)} @ ${homeRank}${escapeHtml(g.home_team_name)}</div>
+            <div class="cfbd-matchup">${g.event_name ? escapeHtml(g.event_name) + ' · ' : ''}${awayRank}${escapeHtml(g.away_team_name)} @ ${homeRank}${escapeHtml(g.home_team_name)}</div>
             <div class="cfbd-sub">${escapeHtml(formatKickoff(g.game_date))}${g.venue ? ' · ' + escapeHtml(g.venue) : ''}${g.is_completed ? ' · Final' : ''}</div>
           </div>
           <span class="cfbd-chip${ranked ? ' is-ranked' : ''}">${ranked ? 'Top 25 · ' : ''}${escapeHtml(confLabel)}</span>

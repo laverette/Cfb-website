@@ -561,10 +561,21 @@
       });
     }
 
+    function weekDisplayName(weekNumber, explicitLabel) {
+      if (explicitLabel) return String(explicitLabel);
+      const n = Number(weekNumber);
+      if (!Number.isFinite(n) || n < 1) return 'This Week';
+      if (n >= 16 && n <= 20) {
+        const round = n - 15;
+        return round <= 1 ? 'Postseason' : `Postseason ${round}`;
+      }
+      return `Week ${n}`;
+    }
+
     function weekLabelParts(meta) {
       const weekNumber = meta?.weekNumber ?? meta?.week_number ?? null;
       const seasonYear = meta?.seasonYear ?? meta?.season_year ?? null;
-      const weekPart = weekNumber ? `Week ${weekNumber}` : 'This Week';
+      const weekPart = weekDisplayName(weekNumber, meta?.label || meta?.weekLabel);
       const yearPart = seasonYear ? ` • ${seasonYear}` : '';
       return { weekPart, yearPart, weekNumber, seasonYear };
     }
@@ -600,7 +611,7 @@
       const prev = meta.previousWeek;
       if (lastWeekBtn) {
         lastWeekBtn.textContent = prev?.weekNumber
-          ? `Week ${prev.weekNumber}`
+          ? weekDisplayName(prev.weekNumber, prev.label)
           : 'Last Week';
       }
       if (typeof syncResultsWeekToggle === 'function') syncResultsWeekToggle();
@@ -1382,6 +1393,7 @@
               id: prevRaw.id,
               weekNumber: prevRaw.weekNumber ?? prevRaw.week_number,
               seasonYear: prevRaw.seasonYear ?? prevRaw.season_year,
+              label: prevRaw.label || null,
               startDate: prevRaw.startDate ?? prevRaw.start_date,
               endDate: prevRaw.endDate ?? prevRaw.end_date,
               isCompleted: !!(prevRaw.isCompleted ?? prevRaw.is_completed),
@@ -1394,6 +1406,8 @@
         startDate: w.startDate ?? w.start_date,
         endDate: w.endDate ?? w.end_date,
         isCompleted: !!(w.isCompleted ?? w.is_completed),
+        label: w.label || null,
+        seasonType: w.seasonType ?? w.season_type ?? null,
         previousWeek,
       };
     }

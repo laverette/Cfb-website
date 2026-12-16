@@ -259,13 +259,14 @@ async function fetchCfbdWeekGames({ apiKey, year, week, seasonType, classificati
   };
 }
 
-async function loadEspnOrThrow({ year, week, seasonType, classification, refresh }) {
+async function loadEspnOrThrow({ year, week, seasonType, classification, refresh, allPostseason }) {
   return getWeeklyGames({
     year,
-    week,
+    week: allPostseason ? 0 : week,
     seasonType,
     classification,
     refresh,
+    allPostseason,
   });
 }
 
@@ -296,9 +297,14 @@ exports.handler = async (event) => {
   const refresh = ["1", "true", "yes"].includes(
     String(body.refresh ?? q.refresh ?? "").toLowerCase()
   );
+  const allPostseason =
+    seasonType === "postseason" &&
+    ["1", "true", "yes"].includes(
+      String(body.all_postseason ?? body.allPostseason ?? q.all_postseason ?? "").toLowerCase()
+    );
   const apiKey = (process.env.CFBD_API_KEY && String(process.env.CFBD_API_KEY).trim()) || "";
 
-  if (!Number.isFinite(year) || !Number.isFinite(week)) {
+  if (!Number.isFinite(year) || (!Number.isFinite(week) && !allPostseason)) {
     return json(400, { error: "season_year and week_number are required" });
   }
 
@@ -341,6 +347,7 @@ exports.handler = async (event) => {
           seasonType,
           classification,
           refresh,
+          allPostseason,
         });
         return json(200, payload);
       } catch (espnErr) {
@@ -418,6 +425,7 @@ exports.handler = async (event) => {
             seasonType,
             classification,
             refresh,
+            allPostseason,
           });
           return json(200, {
             ...payload,
