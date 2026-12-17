@@ -15,12 +15,28 @@ exports.handler = async (event) => {
 
   try {
     const supabase = getSupabase();
-    const { data: rows, error } = await supabase
-      .from("weeks")
-      .select("id, week_number, season_year, start_date, end_date, is_completed")
-      .order("season_year", { ascending: false })
-      .order("week_number", { ascending: false });
-    dbError(error);
+    let rows;
+    try {
+      const result = await supabase
+        .from("weeks")
+        .select("id, week_number, season_year, start_date, end_date, is_completed, tiebreaker_game_id")
+        .order("season_year", { ascending: false })
+        .order("week_number", { ascending: false });
+      dbError(result.error);
+      rows = result.data;
+    } catch (colErr) {
+      if (colErr.code === "PGRST204" || /tiebreaker_game_id/i.test(String(colErr.message || ""))) {
+        const fallback = await supabase
+          .from("weeks")
+          .select("id, week_number, season_year, start_date, end_date, is_completed")
+          .order("season_year", { ascending: false })
+          .order("week_number", { ascending: false });
+        dbError(fallback.error);
+        rows = fallback.data;
+      } else {
+        throw colErr;
+      }
+    }
 
     const weeks = (rows || []).map((w) => ({
       id: w.id,
@@ -29,6 +45,9 @@ exports.handler = async (event) => {
       start_date: w.start_date,
       end_date: w.end_date,
       is_completed: Boolean(w.is_completed),
+      tiebreaker_game_id:
+        w.tiebreaker_game_id != null ? Number(w.tiebreaker_game_id) : null,
+      tiebreakerEnabled: w.tiebreaker_game_id != null,
     }));
 
     return json(200, { weeks });

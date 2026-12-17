@@ -1,4 +1,4 @@
-const { loadGamesByWeek, weekLockFromGames } = require("./db");
+const { loadGamesByWeek, weekLockFromGames, loadWeekTiebreaker } = require("./db");
 const { parseWeekId, invalidWeekIdPayload } = require("./_parseWeekId");
 
 function json(statusCode, body, extraHeaders = {}) {
@@ -10,6 +10,22 @@ function json(statusCode, body, extraHeaders = {}) {
       ...extraHeaders,
     },
     body: JSON.stringify(body),
+  };
+}
+
+function publicTiebreaker(tb) {
+  if (!tb || !tb.enabled || !tb.game) return null;
+  const g = tb.game;
+  return {
+    enabled: true,
+    gameId: Number(g.id),
+    gameNumber: Number(g.game_number),
+    homeTeamEspnId: g.home_team_espn_id,
+    awayTeamEspnId: g.away_team_espn_id,
+    homeTeamName: g.home_team_name,
+    awayTeamName: g.away_team_name,
+    homeTeamLogoUrl: g.home_team_logo_url,
+    awayTeamLogoUrl: g.away_team_logo_url,
   };
 }
 
@@ -26,10 +42,12 @@ exports.handler = async (event) => {
   try {
     const games = await loadGamesByWeek(weekId);
     const lock = weekLockFromGames(games);
+    const tb = await loadWeekTiebreaker(weekId);
     return json(200, {
       games,
       picksLocked: lock.picksLocked,
       locksAt: lock.locksAt,
+      tiebreaker: publicTiebreaker(tb),
     });
   } catch (err) {
     console.error("picks-games-by-week:", err);

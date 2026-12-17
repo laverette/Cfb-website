@@ -1,7 +1,7 @@
 /**
  * GET /api/picks/week/:weekId — the logged-in user's picks for that week
  */
-const { getUserPicksForWeek } = require("./db");
+const { getUserPicksForWeek, getUserWeekTiebreaker, loadWeekTiebreaker } = require("./db");
 const { json } = require("./_http");
 const { requireAuth } = require("./_auth");
 const { parseWeekId, invalidWeekIdPayload } = require("./_parseWeekId");
@@ -25,8 +25,16 @@ exports.handler = async (event) => {
   }
 
   try {
-    const picks = await getUserPicksForWeek(userId, weekId);
-    return json(200, { picks });
+    const [picks, tiebreakerConfig, tiebreaker] = await Promise.all([
+      getUserPicksForWeek(userId, weekId),
+      loadWeekTiebreaker(weekId),
+      getUserWeekTiebreaker(userId, weekId),
+    ]);
+    return json(200, {
+      picks,
+      tiebreaker: tiebreaker || null,
+      tiebreakerEnabled: Boolean(tiebreakerConfig.enabled),
+    });
   } catch (err) {
     console.error("picks-week:", err);
     if (err.code === "NO_DATABASE_URL") {

@@ -94,6 +94,8 @@
             <p class="picks-loading-message">Loading this week's games…</p>
           </div>
 
+          <div id="tiebreakerPanel" class="tiebreaker-panel" hidden aria-live="polite"></div>
+
           <!-- CFBD Week 1 Picks (dynamic). Kept for later experiments, but OFF in Phase 1. -->
           <div id="cfbdWeek1PicksContainer" style="display:none;"></div>
 
@@ -618,6 +620,109 @@
       syncHubLockLabel();
     }
 
+    function tiebreakerScoresComplete() {
+      const panel = document.getElementById('tiebreakerPanel');
+      if (!panel || panel.hidden || !window.__TIEBREAKER__) return true;
+      const away = panel.querySelector('#tiebreakerAwayScore');
+      const home = panel.querySelector('#tiebreakerHomeScore');
+      if (!away || !home) return false;
+      const a = String(away.value || '').trim();
+      const h = String(home.value || '').trim();
+      if (a === '' || h === '') return false;
+      const an = Number(a);
+      const hn = Number(h);
+      return Number.isInteger(an) && an >= 0 && an <= 200 && Number.isInteger(hn) && hn >= 0 && hn <= 200;
+    }
+
+    function collectTiebreakerFromForm() {
+      if (!window.__TIEBREAKER__ || !window.__TIEBREAKER__.enabled) return null;
+      const panel = document.getElementById('tiebreakerPanel');
+      if (!panel || panel.hidden) return null;
+      const away = panel.querySelector('#tiebreakerAwayScore');
+      const home = panel.querySelector('#tiebreakerHomeScore');
+      if (!away || !home) return null;
+      const predictedAwayScore = parseInt(String(away.value || '').trim(), 10);
+      const predictedHomeScore = parseInt(String(home.value || '').trim(), 10);
+      if (
+        !Number.isInteger(predictedAwayScore) ||
+        !Number.isInteger(predictedHomeScore) ||
+        predictedAwayScore < 0 ||
+        predictedHomeScore < 0 ||
+        predictedAwayScore > 200 ||
+        predictedHomeScore > 200
+      ) {
+        return null;
+      }
+      return {
+        gameId: window.__TIEBREAKER__.gameId,
+        predictedAwayScore,
+        predictedHomeScore,
+      };
+    }
+
+    function applySavedTiebreaker(tb) {
+      if (!tb) return;
+      const panel = document.getElementById('tiebreakerPanel');
+      if (!panel || panel.hidden) return;
+      const away = panel.querySelector('#tiebreakerAwayScore');
+      const home = panel.querySelector('#tiebreakerHomeScore');
+      const awayScore = tb.predictedAwayScore ?? tb.predicted_away_score;
+      const homeScore = tb.predictedHomeScore ?? tb.predicted_home_score;
+      if (away && awayScore != null && awayScore !== '') away.value = String(awayScore);
+      if (home && homeScore != null && homeScore !== '') home.value = String(homeScore);
+      updateHubProgress();
+    }
+
+    function renderTiebreakerPanel(tb) {
+      const panel = document.getElementById('tiebreakerPanel');
+      if (!panel) return;
+      if (!tb || !tb.enabled) {
+        window.__TIEBREAKER__ = null;
+        panel.hidden = true;
+        panel.innerHTML = '';
+        return;
+      }
+      const awayName = tb.awayTeamName || tb.away_team_name || 'Away';
+      const homeName = tb.homeTeamName || tb.home_team_name || 'Home';
+      const awayLogo = tb.awayTeamLogoUrl || tb.away_team_logo_url || '';
+      const homeLogo = tb.homeTeamLogoUrl || tb.home_team_logo_url || '';
+      const gameId = Number(tb.gameId ?? tb.game_id);
+      window.__TIEBREAKER__ = {
+        enabled: true,
+        gameId,
+        gameNumber: Number(tb.gameNumber ?? tb.game_number) || null,
+        awayTeamName: awayName,
+        homeTeamName: homeName,
+      };
+      const awayLogoHtml = awayLogo
+        ? `<img src="${safeText(awayLogo)}" alt="" class="team-logo" width="28" height="28" loading="lazy" decoding="async">`
+        : '';
+      const homeLogoHtml = homeLogo
+        ? `<img src="${safeText(homeLogo)}" alt="" class="team-logo" width="28" height="28" loading="lazy" decoding="async">`
+        : '';
+      panel.hidden = false;
+      panel.innerHTML = `
+        <div class="tiebreaker-card">
+          <h2 class="tiebreaker-title">Season tiebreaker</h2>
+          <p class="tiebreaker-lead">Predict the final score for this game. Required to submit. Closest to the actual final breaks season ranking ties.</p>
+          <div class="tiebreaker-score-grid">
+            <label class="tiebreaker-score-field">
+              <span class="tiebreaker-team">${awayLogoHtml}<span>${safeText(awayName)}</span></span>
+              <input type="number" id="tiebreakerAwayScore" name="tiebreakerAwayScore" min="0" max="200" step="1" inputmode="numeric" required aria-label="Predicted score for ${safeText(awayName)}" placeholder="0">
+            </label>
+            <span class="tiebreaker-vs" aria-hidden="true">–</span>
+            <label class="tiebreaker-score-field">
+              <span class="tiebreaker-team">${homeLogoHtml}<span>${safeText(homeName)}</span></span>
+              <input type="number" id="tiebreakerHomeScore" name="tiebreakerHomeScore" min="0" max="200" step="1" inputmode="numeric" required aria-label="Predicted score for ${safeText(homeName)}" placeholder="0">
+            </label>
+          </div>
+        </div>
+      `;
+      panel.querySelectorAll('input').forEach((input) => {
+        input.addEventListener('input', () => updateHubProgress());
+      });
+    }
+
     function updateHubProgress() {
       const wrap = document.getElementById('hubProgress');
       const label = document.getElementById('hubProgressLabel');
@@ -634,13 +739,19 @@
         return;
       }
       const picked = document.querySelectorAll('#dbWeekPicksContainer .pick-game-row.has-pick').length;
+      const tbReady = tiebreakerScoresComplete();
+      const complete = picked >= total && tbReady;
       wrap.hidden = false;
-      wrap.classList.toggle('is-complete', picked >= total);
-      label.textContent = picked >= total ? `${picked} of ${total} picked` : `${picked} of ${total} picked`;
+      wrap.classList.toggle('is-complete', complete);
+      let progressLabel = `${picked} of ${total} picked`;
+      if (window.__TIEBREAKER__ && !tbReady) {
+        progressLabel += ' · add tiebreaker score';
+      }
+      label.textContent = complete ? `${picked} of ${total} picked` : progressLabel;
       fill.style.width = `${Math.round((picked / total) * 100)}%`;
       const submitBtn = document.getElementById('submit');
       if (submitBtn && submitBtn.style.display !== 'none') {
-        submitBtn.textContent = picked >= total ? 'Submit picks' : `Submit ${picked}/${total}`;
+        submitBtn.textContent = complete ? 'Submit picks' : `Submit ${picked}/${total}`;
       }
       syncMobileDock(picked, total);
     }
@@ -670,8 +781,10 @@
         dock.classList.toggle('is-complete', Boolean(total) && picked >= total);
       }
       if (dockBtn) {
+        const tbReady = tiebreakerScoresComplete();
         dockBtn.disabled = !submitBtn || submitBtn.disabled || submitBtn.style.display === 'none';
-        dockBtn.textContent = picked >= total && total ? 'Submit picks' : 'Submit';
+        dockBtn.textContent =
+          picked >= total && total && tbReady ? 'Submit picks' : 'Submit';
       }
       document.body.classList.toggle('has-mobile-dock', show);
       const barH = show && dock ? Math.round(dock.getBoundingClientRect().height) : 0;
@@ -858,6 +971,7 @@
     }
 
     function showNoActiveWeekMessage() {
+      renderTiebreakerPanel(null);
       showGamesStatusMessage('⚠️ No Active Week Set', `
         <p style="margin: 0 0 0.5rem 0;">
           Weekly Picks can't load yet because the <strong>active week</strong> hasn't been set in the backend.
@@ -869,6 +983,7 @@
     }
 
     function showGamesLoadErrorMessage() {
+      renderTiebreakerPanel(null);
       showGamesStatusMessage('⚠️ Couldn’t Load Games', `
         <p style="margin: 0;">
           This week's games couldn't be loaded. Refresh the page, or try again in a moment.
@@ -877,6 +992,7 @@
     }
 
     function showNoGamesMessage() {
+      renderTiebreakerPanel(null);
       showGamesStatusMessage('📅 No Games Yet', `
         <p style="margin: 0;">
           The active week is set, but no games have been added yet.
@@ -1914,6 +2030,7 @@
         cachedDbGames = games;
         
         const built = renderDbGamesIntoForm(games);
+        renderTiebreakerPanel(gamesBody.tiebreaker || null);
 
         if (!built) {
           showNoGamesMessage();
@@ -2639,6 +2756,7 @@
       });
       if (!response.ok) return [];
       const result = await response.json().catch(() => ({}));
+      if (result.tiebreaker) applySavedTiebreaker(result.tiebreaker);
       return Array.isArray(result.picks) ? result.picks : [];
     }
 
@@ -3239,6 +3357,17 @@
         return;
       }
 
+      let tiebreakerPayload = null;
+      if (window.__TIEBREAKER__ && window.__TIEBREAKER__.enabled) {
+        tiebreakerPayload = collectTiebreakerFromForm();
+        if (!tiebreakerPayload) {
+          alert('Enter a predicted final score for both teams on the season tiebreaker.');
+          const panel = document.getElementById('tiebreakerPanel');
+          if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+
       const submitBtn = document.getElementById('submit');
       const originalText = submitBtn.textContent;
       submitBtn.textContent = 'Submitting...';
@@ -3250,7 +3379,11 @@
         const response = await fetch('/api/picks/submit', {
           method: 'POST',
           headers: authHeaders(),
-          body: JSON.stringify({ weekId: weekIdToUse, picks }),
+          body: JSON.stringify({
+            weekId: weekIdToUse,
+            picks,
+            ...(tiebreakerPayload ? { tiebreaker: tiebreakerPayload } : {}),
+          }),
         });
         const result = await response.json().catch(() => ({}));
         if (response.status === 401) {

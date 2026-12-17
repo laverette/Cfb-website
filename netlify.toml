@@ -198,6 +198,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/admin/tiebreaker"
+  to = "/.netlify/functions/admin-set-tiebreaker"
+  status = 200
+
+[[redirects]]
   from = "/api/admin/cfbd-games"
   to = "/.netlify/functions/admin-cfbd-games"
   status = 200

@@ -1095,6 +1095,36 @@
         </div>
         <div id="reorderStatus"></div>
       </div>
+
+      <div class="admin-step">
+        <div class="admin-step-head">
+          <span class="admin-step-num">4</span>
+          <h3>Season-end tiebreaker</h3>
+        </div>
+        <p class="section-lead" style="margin-bottom:0.75rem;">
+          Enable on the week you designate as the season finale (postseason this year; conference championship in future years).
+          Players must predict both teams’ final scores. Closest prediction breaks season ranking ties only.
+        </p>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="tiebreakerEnabled">Enable for this week</label>
+            <select id="tiebreakerEnabled">
+              <option value="0">Off</option>
+              <option value="1">On</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="tiebreakerGameSelect">Tiebreaker game</label>
+            <select id="tiebreakerGameSelect">
+              <option value="">Select a game…</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" onclick="saveTiebreakerConfig()">Save tiebreaker</button>
+        </div>
+        <div id="tiebreakerStatus"></div>
+      </div>
     </div>
 
     <div id="recruitMapAdminSection" class="admin-section" style="display: none;">
@@ -2328,7 +2358,13 @@
         const sel = document.getElementById('weekSelect');
         const prev = sel.value;
         sel.innerHTML = weeks.length
-          ? weeks.map(w => `<option value="${w.id}" data-week="${w.week_number}" data-season="${w.season_year}">ID ${w.id} — ${escapeHtml(adminWeekLabel(w.week_number))}, ${w.season_year}</option>`).join('')
+          ? weeks.map(w => {
+              const tb =
+                w.tiebreaker_game_id != null && Number.isFinite(Number(w.tiebreaker_game_id))
+                  ? Number(w.tiebreaker_game_id)
+                  : '';
+              return `<option value="${w.id}" data-week="${w.week_number}" data-season="${w.season_year}" data-tiebreaker-game="${tb}">ID ${w.id} — ${escapeHtml(adminWeekLabel(w.week_number))}, ${w.season_year}${tb ? ' · TB' : ''}</option>`;
+            }).join('')
           : '<option value="">(no weeks yet)</option>';
         if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
         else if (activeWeekNorm && [...sel.options].some(o => o.value === String(activeWeekNorm.id))) {
@@ -3366,12 +3402,86 @@
       }
     }
 
+    function syncTiebreakerGameOptions(games, selectedGameId) {
+      const sel = document.getElementById('tiebreakerGameSelect');
+      const enabledSel = document.getElementById('tiebreakerEnabled');
+      if (!sel) return;
+      const list = Array.isArray(games) ? games : [];
+      sel.innerHTML = list.length
+        ? `<option value="">Select a game…</option>` +
+          list
+            .map(
+              (g) =>
+                `<option value="${g.id}">Game ${g.game_number}: ${escapeHtml(g.away_team_name)} @ ${escapeHtml(g.home_team_name)}</option>`
+            )
+            .join('')
+        : '<option value="">Save games first…</option>';
+      const tbId =
+        selectedGameId != null && Number.isFinite(Number(selectedGameId))
+          ? String(selectedGameId)
+          : '';
+      if (tbId && [...sel.options].some((o) => o.value === tbId)) {
+        sel.value = tbId;
+        if (enabledSel) enabledSel.value = '1';
+      } else {
+        sel.value = '';
+        if (enabledSel && enabledSel.value !== '1') enabledSel.value = '0';
+      }
+    }
+
+    function weekTiebreakerGameId() {
+      const sel = document.getElementById('weekSelect');
+      const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+      if (!opt) return null;
+      const raw = opt.getAttribute('data-tiebreaker-game');
+      const n = raw != null && raw !== '' ? parseInt(raw, 10) : null;
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+
+    async function saveTiebreakerConfig() {
+      const weekId = selectedWeekId();
+      if (!weekId) return alert('Select a week.');
+      const enabled = document.getElementById('tiebreakerEnabled')?.value === '1';
+      const gameId = parseInt(document.getElementById('tiebreakerGameSelect')?.value || '', 10);
+      const status = document.getElementById('tiebreakerStatus');
+      if (status) status.innerHTML = '';
+      if (enabled && (!Number.isFinite(gameId) || gameId < 1)) {
+        return alert('Choose which game the tiebreaker applies to.');
+      }
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/tiebreaker`, {
+          method: 'PUT',
+          headers: adminAuthHeaders(true),
+          body: JSON.stringify({
+            weekId,
+            enabled,
+            gameId: enabled ? gameId : null,
+          }),
+        });
+        if (checkAdminFetch(res)) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || data.message || res.statusText);
+        if (status) {
+          status.innerHTML = `<div class="status-message status-success">${escapeHtml(data.message || 'Saved')}</div>`;
+        }
+        await refreshWeeks();
+        const weekSel = document.getElementById('weekSelect');
+        if (weekSel) weekSel.value = String(weekId);
+        await loadSavedGamesForSelection();
+      } catch (e) {
+        if (status) {
+          status.innerHTML = `<div class="status-message status-error">${escapeHtml(e.message)}</div>`;
+        }
+      }
+    }
+
     async function loadSavedGamesForSelection() {
       const weekId = selectedWeekId();
       const el = document.getElementById('savedGamesContainer');
       if (!weekId) {
         el.className = '';
         el.innerHTML = '<p class="cfbd-empty">Select a week.</p>';
+        syncTiebreakerGameOptions([], null);
         return;
       }
       el.className = 'loading';
@@ -3384,6 +3494,7 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || data.hint || res.statusText);
         const games = data.games || [];
+        syncTiebreakerGameOptions(games, weekTiebreakerGameId());
         if (!games.length) {
           el.className = '';
           el.innerHTML = '<p class="cfbd-empty">No games saved for this week yet.</p>';
