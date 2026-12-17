@@ -5,6 +5,11 @@
  */
 const { createClient } = require("@supabase/supabase-js");
 const { weekScopeLabel } = require("./_lib/week-label");
+const {
+  parseTiebreakerScores,
+  scoreDistance,
+  compareTiebreakerDistance,
+} = require("./_lib/tiebreaker");
 
 const GLOBAL_CLIENT_KEY = "__cfb_supabase_client__";
 const DEFAULT_SUPABASE_URL = "https://nkxitcvsqnmcsvvkndyx.supabase.co";
@@ -81,6 +86,10 @@ async function selectAllPages(makeQuery, pageSize = 1000) {
 
 function mapWeekRow(w) {
   if (!w) return null;
+  const tiebreakerGameId =
+    w.tiebreaker_game_id != null && Number.isFinite(Number(w.tiebreaker_game_id))
+      ? Number(w.tiebreaker_game_id)
+      : null;
   return {
     id: w.id,
     week_number: w.week_number,
@@ -88,6 +97,7 @@ function mapWeekRow(w) {
     start_date: w.start_date,
     end_date: w.end_date,
     is_completed: Boolean(w.is_completed),
+    tiebreaker_game_id: tiebreakerGameId,
   };
 }
 
@@ -110,6 +120,26 @@ function mapGameRow(r) {
   };
 }
 
+const WEEK_SELECT_WITH_TB =
+  "id, week_number, season_year, start_date, end_date, is_completed, tiebreaker_game_id";
+const WEEK_SELECT_BASE =
+  "id, week_number, season_year, start_date, end_date, is_completed";
+
+async function selectWeekRow(makeQuery) {
+  try {
+    const withTb = await makeQuery(WEEK_SELECT_WITH_TB);
+    dbError(withTb.error);
+    return withTb.data;
+  } catch (err) {
+    if (err.code === "PGRST204" || /tiebreaker_game_id/i.test(String(err.message || ""))) {
+      const base = await makeQuery(WEEK_SELECT_BASE);
+      dbError(base.error);
+      return base.data;
+    }
+    throw err;
+  }
+}
+
 async function loadCurrentWeek() {
   const supabase = getSupabase();
   const { data: setting, error: settingErr } = await supabase
@@ -126,25 +156,21 @@ async function loadCurrentWeek() {
 
   let w = null;
   if (Number.isFinite(weekId) && weekId >= 1) {
-    const found = await supabase
-      .from("weeks")
-      .select("id, week_number, season_year, start_date, end_date, is_completed")
-      .eq("id", weekId)
-      .maybeSingle();
-    dbError(found.error);
-    w = found.data;
+    w = await selectWeekRow((cols) =>
+      supabase.from("weeks").select(cols).eq("id", weekId).maybeSingle()
+    );
   }
 
   if (!w) {
-    const latest = await supabase
-      .from("weeks")
-      .select("id, week_number, season_year, start_date, end_date, is_completed")
-      .order("season_year", { ascending: false })
-      .order("week_number", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    dbError(latest.error);
-    w = latest.data;
+    w = await selectWeekRow((cols) =>
+      supabase
+        .from("weeks")
+        .select(cols)
+        .order("season_year", { ascending: false })
+        .order("week_number", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    );
   }
 
   return w ? mapWeekRow(w) : null;
@@ -160,24 +186,26 @@ async function loadPreviousWeek(relativeTo = null) {
 
   const supabase = getSupabase();
   if (weekNumber > 1) {
-    const { data, error } = await supabase
-      .from("weeks")
-      .select("id, week_number, season_year, start_date, end_date, is_completed")
-      .eq("season_year", seasonYear)
-      .eq("week_number", weekNumber - 1)
-      .maybeSingle();
-    dbError(error);
+    const data = await selectWeekRow((cols) =>
+      supabase
+        .from("weeks")
+        .select(cols)
+        .eq("season_year", seasonYear)
+        .eq("week_number", weekNumber - 1)
+        .maybeSingle()
+    );
     return data ? mapWeekRow(data) : null;
   }
 
-  const { data, error } = await supabase
-    .from("weeks")
-    .select("id, week_number, season_year, start_date, end_date, is_completed")
-    .eq("season_year", seasonYear - 1)
-    .order("week_number", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  dbError(error);
+  const data = await selectWeekRow((cols) =>
+    supabase
+      .from("weeks")
+      .select(cols)
+      .eq("season_year", seasonYear - 1)
+      .order("week_number", { ascending: false })
+      .limit(1)
+      .maybeSingle()
+  );
   return data ? mapWeekRow(data) : null;
 }
 
@@ -192,6 +220,146 @@ async function loadGamesByWeek(weekId) {
     .order("game_number", { ascending: true });
   dbError(error);
   return (gameRows || []).map(mapGameRow);
+}
+
+/**
+ * Tiebreaker config for a week: enabled when weeks.tiebreaker_game_id is set
+ * and that game is still on the slate.
+ */
+async function loadWeekTiebreaker(weekId) {
+  const supabase = getSupabase();
+  let week;
+  try {
+    const { data, error } = await supabase
+      .from("weeks")
+      .select("id, week_number, season_year, tiebreaker_game_id")
+      .eq("id", weekId)
+      .maybeSingle();
+    dbError(error);
+    week = data;
+  } catch (err) {
+    if (err.code === "PGRST204" || /tiebreaker_game_id/i.test(String(err.message || ""))) {
+      return { enabled: false, game: null, weekId: Number(weekId) || null };
+    }
+    throw err;
+  }
+  if (!week || week.tiebreaker_game_id == null) {
+    return { enabled: false, game: null, weekId: Number(weekId) || null };
+  }
+  const gameId = Number(week.tiebreaker_game_id);
+  const games = await loadGamesByWeek(weekId);
+  const game = games.find((g) => Number(g.id) === gameId) || null;
+  if (!game) {
+    return { enabled: false, game: null, weekId: Number(week.id) };
+  }
+  return {
+    enabled: true,
+    weekId: Number(week.id),
+    gameId,
+    game,
+  };
+}
+
+async function getUserWeekTiebreaker(userId, weekId) {
+  const supabase = getSupabase();
+  try {
+    const { data, error } = await supabase
+      .from("user_week_tiebreakers")
+      .select(
+        "id, user_id, week_id, game_id, predicted_away_score, predicted_home_score, submitted_at"
+      )
+      .eq("user_id", userId)
+      .eq("week_id", weekId)
+      .maybeSingle();
+    dbError(error);
+    if (!data) return null;
+    return {
+      weekId: data.week_id,
+      gameId: data.game_id,
+      predictedAwayScore: data.predicted_away_score,
+      predictedHomeScore: data.predicted_home_score,
+      submittedAt: data.submitted_at,
+    };
+  } catch (err) {
+    if (err.code === "PGRST205" || /user_week_tiebreakers/i.test(String(err.message || ""))) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Season-end ranking distances for a season year (null when no finalized TB game).
+ * Returns Map<userId, distance>.
+ */
+async function loadSeasonTiebreakerDistances(seasonYear) {
+  const year = Number(seasonYear);
+  if (!Number.isFinite(year)) return new Map();
+  const supabase = getSupabase();
+  let weekRows;
+  try {
+    const { data, error } = await supabase
+      .from("weeks")
+      .select("id, week_number, tiebreaker_game_id")
+      .eq("season_year", year)
+      .not("tiebreaker_game_id", "is", null)
+      .order("week_number", { ascending: false });
+    dbError(error);
+    weekRows = data || [];
+  } catch (err) {
+    if (err.code === "PGRST204" || /tiebreaker_game_id/i.test(String(err.message || ""))) {
+      return new Map();
+    }
+    throw err;
+  }
+  if (!weekRows.length) return new Map();
+  const week = weekRows[0];
+  const gameId = Number(week.tiebreaker_game_id);
+  const { data: result, error: resErr } = await supabase
+    .from("game_results")
+    .select("game_id, home_team_score, away_team_score")
+    .eq("game_id", gameId)
+    .maybeSingle();
+  dbError(resErr);
+  if (
+    !result ||
+    result.home_team_score == null ||
+    result.away_team_score == null
+  ) {
+    return new Map();
+  }
+  const actualHome = Number(result.home_team_score);
+  const actualAway = Number(result.away_team_score);
+  if (![actualHome, actualAway].every(Number.isFinite)) return new Map();
+
+  let predictions = [];
+  try {
+    predictions = await selectAllPages(() =>
+      supabase
+        .from("user_week_tiebreakers")
+        .select("user_id, predicted_away_score, predicted_home_score")
+        .eq("week_id", week.id)
+        .eq("game_id", gameId)
+    );
+  } catch (err) {
+    if (err.code === "PGRST205" || /user_week_tiebreakers/i.test(String(err.message || ""))) {
+      return new Map();
+    }
+    throw err;
+  }
+
+  const distances = new Map();
+  for (const row of predictions) {
+    const dist = scoreDistance(
+      row.predicted_away_score,
+      row.predicted_home_score,
+      actualAway,
+      actualHome
+    );
+    if (dist == null) continue;
+    distances.set(Number(row.user_id), dist);
+  }
+  return distances;
 }
 
 async function findUserByUsernameOrEmail(usernameOrEmail) {
@@ -731,7 +899,7 @@ async function getWeekPickLock(weekId) {
   return weekLockFromGames(games);
 }
 
-async function submitUserPicks({ userId, weekId, picks }) {
+async function submitUserPicks({ userId, weekId, picks, tiebreaker = null }) {
   const games = await loadGamesByWeek(weekId);
   if (!games.length) {
     const err = new Error("No games found for this week");
@@ -785,11 +953,39 @@ async function submitUserPicks({ userId, weekId, picks }) {
     throw err;
   }
 
+  const tbConfig = await loadWeekTiebreaker(weekId);
+  let tiebreakerScores = null;
+  if (tbConfig.enabled) {
+    tiebreakerScores = parseTiebreakerScores(tiebreaker);
+    if (!tiebreakerScores) {
+      const err = new Error(
+        "Enter a predicted final score for both teams on the tiebreaker game"
+      );
+      err.code = "MISSING_TIEBREAKER";
+      throw err;
+    }
+  }
+
   const supabase = getSupabase();
   const { error } = await supabase.from("user_picks").upsert(rows, {
     onConflict: "user_id,game_id",
   });
   dbError(error);
+
+  if (tbConfig.enabled && tiebreakerScores) {
+    const { error: tbErr } = await supabase.from("user_week_tiebreakers").upsert(
+      {
+        user_id: userId,
+        week_id: weekId,
+        game_id: tbConfig.gameId,
+        predicted_away_score: tiebreakerScores.predictedAwayScore,
+        predicted_home_score: tiebreakerScores.predictedHomeScore,
+        submitted_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id,week_id" }
+    );
+    dbError(tbErr);
+  }
 
   await supabase.from("weekly_user_stats").upsert(
     {
@@ -808,13 +1004,22 @@ async function submitUserPicks({ userId, weekId, picks }) {
     await supabase.from("user_activity").insert({
       user_id: userId,
       activity_type: existing.hasSubmitted ? "picks_updated" : "picks_submitted",
-      activity_data: { week_id: weekId, pick_count: rows.length },
+      activity_data: {
+        week_id: weekId,
+        pick_count: rows.length,
+        tiebreaker: Boolean(tbConfig.enabled),
+      },
     });
   } catch {
     /* optional */
   }
 
-  return { saved: rows.length, updated: Boolean(existing.hasSubmitted), locksAt: lock.locksAt };
+  return {
+    saved: rows.length,
+    updated: Boolean(existing.hasSubmitted),
+    locksAt: lock.locksAt,
+    tiebreakerSaved: Boolean(tbConfig.enabled && tiebreakerScores),
+  };
 }
 
 function emptyPickBucket() {
@@ -912,12 +1117,16 @@ function addPickToBucket(bucket, isCorrect, meta = null, isTie = false) {
   }
 }
 
-function rankRows(rows) {
+function rankRows(rows, { useTiebreaker = false } = {}) {
   const sorted = [...rows].sort((a, b) => {
     if (b.correctPicks !== a.correctPicks) return b.correctPicks - a.correctPicks;
     if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
     if (b.gradedPicks !== a.gradedPicks) return b.gradedPicks - a.gradedPicks;
     if (b.totalPicks !== a.totalPicks) return b.totalPicks - a.totalPicks;
+    if (useTiebreaker) {
+      const tb = compareTiebreakerDistance(a, b);
+      if (tb !== 0) return tb;
+    }
     const an = String(a.displayName || a.username || "").toLowerCase();
     const bn = String(b.displayName || b.username || "").toLowerCase();
     return an.localeCompare(bn);
@@ -1126,8 +1335,25 @@ async function getLeaderboard({
     }
   }
 
+  // Season / year boards: break W-L ties with designated week score prediction.
+  const useSeasonTiebreaker =
+    filterWeekId == null && (scope === "season" || scope === "year") && filterYear != null;
+  let tiebreakerDistances = new Map();
+  if (useSeasonTiebreaker) {
+    tiebreakerDistances = await loadSeasonTiebreakerDistances(filterYear);
+  }
+
   const entries = rankRows(
-    [...byUser.values()].map((row) => finalizeBucket(row))
+    [...byUser.values()].map((row) => {
+      const finalized = finalizeBucket(row);
+      if (useSeasonTiebreaker) {
+        const dist = tiebreakerDistances.get(Number(row.userId));
+        finalized.tiebreakerDistance =
+          dist != null && Number.isFinite(dist) ? dist : null;
+      }
+      return finalized;
+    }),
+    { useTiebreaker: useSeasonTiebreaker && tiebreakerDistances.size > 0 }
   ).filter((e) => !memberFilter || e.totalPicks > 0);
 
   const withStreaks = entries.filter((e) => e.gradedPicks > 0);
@@ -1354,6 +1580,9 @@ module.exports = {
   loadCurrentWeek,
   loadPreviousWeek,
   loadGamesByWeek,
+  loadWeekTiebreaker,
+  getUserWeekTiebreaker,
+  loadSeasonTiebreakerDistances,
   findUserByUsernameOrEmail,
   findUserById,
   findUserByUsername,

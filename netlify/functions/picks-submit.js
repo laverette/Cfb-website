@@ -1,8 +1,13 @@
 /**
  * POST /api/picks/submit
- * Body: { weekId, picks: [{ gameId?, gameNumber?, pickedTeamEspnId }] }
+ * Body: {
+ *   weekId,
+ *   picks: [{ gameId?, gameNumber?, pickedTeamEspnId }],
+ *   tiebreaker?: { predictedAwayScore, predictedHomeScore }
+ * }
  * One set per user per week. New submissions close at 1:00 PM Central on
  * Saturday; users who already submitted may keep editing afterward.
+ * When the week has a season-end tiebreaker game, both predicted scores are required.
  */
 const { submitUserPicks } = require("./db");
 const { json, parseJsonBody } = require("./_http");
@@ -36,13 +41,16 @@ exports.handler = async (event) => {
     return json(400, { message: "picks are required" });
   }
 
+  const tiebreaker = body.tiebreaker ?? body.tieBreaker ?? null;
+
   try {
-    const result = await submitUserPicks({ userId, weekId, picks });
+    const result = await submitUserPicks({ userId, weekId, picks, tiebreaker });
     return json(200, {
       message: result.updated ? "Picks updated" : "Picks submitted successfully",
       saved: result.saved,
       updated: Boolean(result.updated),
       locksAt: result.locksAt || null,
+      tiebreakerSaved: Boolean(result.tiebreakerSaved),
       errors: 0,
     });
   } catch (err) {
@@ -61,7 +69,11 @@ exports.handler = async (event) => {
         code: "ALREADY_SUBMITTED",
       });
     }
-    if (err.code === "INCOMPLETE_PICKS" || err.code === "NO_GAMES") {
+    if (
+      err.code === "INCOMPLETE_PICKS" ||
+      err.code === "NO_GAMES" ||
+      err.code === "MISSING_TIEBREAKER"
+    ) {
       return json(400, { message: err.message, code: err.code });
     }
     if (err.code === "NO_DATABASE_URL") {
