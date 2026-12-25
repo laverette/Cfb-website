@@ -302,6 +302,8 @@
     </div>
 
     <div class="hub-panel" id="resultsPanelLeague" data-results-panel="league" hidden>
+      <section id="weekTiebreakerBoard" class="results-tb-board" hidden></section>
+
       <div class="results-standings-grid">
         <section class="results-standings-board" aria-labelledby="weekBoardTitle">
           <h3 class="results-standings-title" id="weekBoardTitle">🏆 This Week</h3>
@@ -4674,6 +4676,7 @@
         });
         renderResultsAnalysis(weekBoard);
         loadWeeklyAwards(weekId);
+        loadWeekTiebreakerBoard(weekId);
       } catch (err) {
         console.warn('loadResultsLeaderboards:', err);
         weekList.innerHTML = `<li class="results-stand-empty">${safeText(err.message || 'Could not load standings')}</li>`;
@@ -4685,6 +4688,77 @@
         });
       } else if (resultsRecapScope === 'current' && document.getElementById('picksShareCard')) {
         renderShareCardFromCache(cachedLiveScores);
+      }
+    }
+
+    function renderWeekTiebreakerBoard(tb) {
+      const host = document.getElementById('weekTiebreakerBoard');
+      if (!host) return;
+      if (!tb || !tb.enabled) {
+        host.hidden = true;
+        host.innerHTML = '';
+        return;
+      }
+      const away = safeText(tb.awayTeamName || 'Away');
+      const home = safeText(tb.homeTeamName || 'Home');
+      const actual =
+        tb.actualAwayScore != null && tb.actualHomeScore != null
+          ? `${away} ${safeText(tb.actualAwayScore)} – ${safeText(tb.actualHomeScore)} ${home}`
+          : `${away} @ ${home}`;
+      host.hidden = false;
+      if (!tb.revealed) {
+        host.innerHTML = `
+          <h3 class="results-standings-title">Season tiebreaker</h3>
+          <p class="hub-panel-hint">${actual}. Everyone’s scores show after picks lock.</p>
+        `;
+        return;
+      }
+      const rows = Array.isArray(tb.predictions) ? tb.predictions : [];
+      host.innerHTML = `
+        <h3 class="results-standings-title">Season tiebreaker</h3>
+        <p class="hub-panel-hint">Final: ${actual}. Closest score wins a season tie.</p>
+        ${
+          rows.length
+            ? `<ol class="results-tb-list">${rows
+                .map((p, i) => {
+                  const name = safeText(p.displayName || p.username || 'Player');
+                  const href = p.username
+                    ? `user-profile.html?username=${encodeURIComponent(p.username)}`
+                    : '#';
+                  const dist =
+                    p.distance != null && Number.isFinite(Number(p.distance))
+                      ? `<span class="results-tb-dist">off by ${safeText(p.distance)}</span>`
+                      : '';
+                  return `<li>
+                    <span class="results-tb-rank">${i + 1}</span>
+                    <a href="${safeText(href)}">${name}</a>
+                    <strong>${safeText(p.predictedAwayScore)}–${safeText(p.predictedHomeScore)}</strong>
+                    ${dist}
+                  </li>`;
+                })
+                .join('')}</ol>`
+            : '<p class="results-stand-empty">No tiebreaker predictions yet.</p>'
+        }
+      `;
+    }
+
+    async function loadWeekTiebreakerBoard(weekId) {
+      const host = document.getElementById('weekTiebreakerBoard');
+      if (!host) return;
+      if (!weekId) {
+        renderWeekTiebreakerBoard(null);
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/picks/tiebreaker?weekId=${encodeURIComponent(weekId)}`, {
+          headers: { accept: 'application/json' },
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || 'Failed');
+        renderWeekTiebreakerBoard(data);
+      } catch (err) {
+        console.warn('loadWeekTiebreakerBoard:', err);
+        host.hidden = true;
       }
     }
 

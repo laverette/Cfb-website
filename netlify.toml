@@ -59,6 +59,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/picks/tiebreaker"
+  to = "/.netlify/functions/picks-tiebreaker"
+  status = 200
+
+[[redirects]]
   from = "/api/health/config"
   to = "/.netlify/functions/config-status"
   status = 200

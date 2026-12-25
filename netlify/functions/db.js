@@ -9,6 +9,7 @@ const {
   parseTiebreakerScores,
   scoreDistance,
   compareTiebreakerDistance,
+  rankTiebreakerPredictions,
 } = require("./_lib/tiebreaker");
 
 const GLOBAL_CLIENT_KEY = "__cfb_supabase_client__";
@@ -360,6 +361,152 @@ async function loadSeasonTiebreakerDistances(seasonYear) {
     distances.set(Number(row.user_id), dist);
   }
   return distances;
+}
+
+async function findSeasonTiebreakerWeek(seasonYear) {
+  const year = Number(seasonYear);
+  if (!Number.isFinite(year)) return null;
+  const supabase = getSupabase();
+  try {
+    const { data, error } = await supabase
+      .from("weeks")
+      .select("id, week_number, season_year, tiebreaker_game_id")
+      .eq("season_year", year)
+      .not("tiebreaker_game_id", "is", null)
+      .order("week_number", { ascending: false })
+      .limit(1);
+    dbError(error);
+    return data && data[0] ? data[0] : null;
+  } catch (err) {
+    if (err.code === "PGRST204" || /tiebreaker_game_id/i.test(String(err.message || ""))) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Everyone's score predictions for a week's tiebreaker game.
+ * Predictions stay hidden until `reveal` is true (week locked, or admin).
+ */
+async function loadWeekTiebreakerBoard(weekId, { reveal = false } = {}) {
+  const tb = await loadWeekTiebreaker(weekId);
+  if (!tb.enabled || !tb.game) {
+    return {
+      enabled: false,
+      revealed: false,
+      weekId: Number(weekId) || null,
+      game: null,
+      actualAwayScore: null,
+      actualHomeScore: null,
+      predictions: [],
+    };
+  }
+
+  const g = tb.game;
+  const supabase = getSupabase();
+  let actualAwayScore = null;
+  let actualHomeScore = null;
+  const { data: result, error: resErr } = await supabase
+    .from("game_results")
+    .select("home_team_score, away_team_score")
+    .eq("game_id", tb.gameId)
+    .maybeSingle();
+  dbError(resErr);
+  if (result) {
+    if (result.away_team_score != null && Number.isFinite(Number(result.away_team_score))) {
+      actualAwayScore = Number(result.away_team_score);
+    }
+    if (result.home_team_score != null && Number.isFinite(Number(result.home_team_score))) {
+      actualHomeScore = Number(result.home_team_score);
+    }
+  }
+
+  const board = {
+    enabled: true,
+    revealed: Boolean(reveal),
+    weekId: tb.weekId,
+    gameId: tb.gameId,
+    gameNumber: Number(g.game_number),
+    awayTeamName: g.away_team_name,
+    homeTeamName: g.home_team_name,
+    awayTeamLogoUrl: g.away_team_logo_url,
+    homeTeamLogoUrl: g.home_team_logo_url,
+    actualAwayScore,
+    actualHomeScore,
+    predictions: [],
+  };
+
+  if (!reveal) return board;
+
+  let rows = [];
+  try {
+    rows = await selectAllPages(() =>
+      supabase
+        .from("user_week_tiebreakers")
+        .select(
+          "user_id, predicted_away_score, predicted_home_score, submitted_at, users ( username, display_name, avatar_url )"
+        )
+        .eq("week_id", tb.weekId)
+        .eq("game_id", tb.gameId)
+    );
+  } catch (err) {
+    if (err.code === "PGRST205" || /user_week_tiebreakers/i.test(String(err.message || ""))) {
+      return board;
+    }
+    throw err;
+  }
+
+  board.predictions = rankTiebreakerPredictions(
+    (rows || []).map((row) => {
+      const user = row.users || {};
+      const predictedAwayScore = Number(row.predicted_away_score);
+      const predictedHomeScore = Number(row.predicted_home_score);
+      const distance =
+        actualAwayScore != null && actualHomeScore != null
+          ? scoreDistance(
+              predictedAwayScore,
+              predictedHomeScore,
+              actualAwayScore,
+              actualHomeScore
+            )
+          : null;
+      return {
+        userId: Number(row.user_id),
+        username: user.username || null,
+        displayName: user.display_name != null ? user.display_name : user.username || null,
+        avatarUrl: user.avatar_url ?? null,
+        predictedAwayScore,
+        predictedHomeScore,
+        distance,
+        submittedAt: row.submitted_at || null,
+      };
+    })
+  );
+  return board;
+}
+
+async function loadSeasonTiebreakerBoard(seasonYear, { reveal = false } = {}) {
+  const week = await findSeasonTiebreakerWeek(seasonYear);
+  if (!week) {
+    return {
+      enabled: false,
+      revealed: false,
+      weekId: null,
+      seasonYear: Number(seasonYear) || null,
+      game: null,
+      actualAwayScore: null,
+      actualHomeScore: null,
+      predictions: [],
+    };
+  }
+  const lock = reveal ? { picksLocked: true } : await getWeekPickLock(week.id);
+  const board = await loadWeekTiebreakerBoard(week.id, {
+    reveal: Boolean(reveal) || Boolean(lock.picksLocked),
+  });
+  board.seasonYear = Number(week.season_year);
+  board.weekNumber = Number(week.week_number);
+  return board;
 }
 
 async function findUserByUsernameOrEmail(usernameOrEmail) {
@@ -1384,6 +1531,23 @@ async function getLeaderboard({
       accuracy: e.accuracy,
     }));
 
+  let tiebreakerBoard = null;
+  if (useSeasonTiebreaker) {
+    tiebreakerBoard = await loadSeasonTiebreakerBoard(filterYear);
+    if (tiebreakerBoard && tiebreakerBoard.revealed && Array.isArray(tiebreakerBoard.predictions)) {
+      const byUser = new Map(
+        tiebreakerBoard.predictions.map((p) => [Number(p.userId), p])
+      );
+      for (const entry of entries) {
+        const pred = byUser.get(Number(entry.userId));
+        if (!pred) continue;
+        entry.tiebreakerAwayScore = pred.predictedAwayScore;
+        entry.tiebreakerHomeScore = pred.predictedHomeScore;
+        if (pred.distance != null) entry.tiebreakerDistance = pred.distance;
+      }
+    }
+  }
+
   return {
     scope,
     scopeLabel,
@@ -1393,8 +1557,9 @@ async function getLeaderboard({
     availableYears: seasons.length ? seasons : [currentSeasonYear],
     entries,
     highlights: { hottest, coldest },
+    tiebreaker: tiebreakerBoard,
     viewerHint:
-      "Ranked by correct picks, then accuracy. 🔥 Hot and ❄️ cold streaks shown from graded games.",
+      "Ranked by correct picks, then accuracy. Season ties use the closest tiebreaker score once that game is final. 🔥 Hot and ❄️ cold streaks shown from graded games.",
   };
 }
 
@@ -1583,6 +1748,9 @@ module.exports = {
   loadWeekTiebreaker,
   getUserWeekTiebreaker,
   loadSeasonTiebreakerDistances,
+  loadWeekTiebreakerBoard,
+  loadSeasonTiebreakerBoard,
+  findSeasonTiebreakerWeek,
   findUserByUsernameOrEmail,
   findUserById,
   findUserByUsername,

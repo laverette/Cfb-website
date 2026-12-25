@@ -700,6 +700,19 @@
       align-items: center;
       gap: 0.45rem;
     }
+    .tb-pred-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 0.65rem;
+      font-size: 0.88rem;
+    }
+    .tb-pred-table th,
+    .tb-pred-table td {
+      text-align: left;
+      padding: 0.4rem 0.45rem;
+      border-bottom: 1px solid var(--admin-border-soft);
+    }
+    .tb-pred-table th { color: var(--admin-muted); font-weight: 600; }
     .saved-game-row input[type="number"] {
       width: 58px;
       padding: 0.45rem 0.4rem;
@@ -1124,6 +1137,7 @@
           <button type="button" class="btn btn-primary" onclick="saveTiebreakerConfig()">Save tiebreaker</button>
         </div>
         <div id="tiebreakerStatus"></div>
+        <div id="tiebreakerPredictions" style="margin-top:0.85rem;"></div>
       </div>
     </div>
 
@@ -3475,6 +3489,63 @@
       }
     }
 
+    function renderAdminTiebreakerPredictions(board) {
+      const host = document.getElementById('tiebreakerPredictions');
+      if (!host) return;
+      if (!board || !board.enabled) {
+        host.innerHTML = '<p class="cfbd-empty">No tiebreaker enabled for this week.</p>';
+        return;
+      }
+      const away = board.awayTeamName || 'Away';
+      const home = board.homeTeamName || 'Home';
+      const actual =
+        board.actualAwayScore != null && board.actualHomeScore != null
+          ? `Final: ${escapeHtml(away)} ${board.actualAwayScore} – ${board.actualHomeScore} ${escapeHtml(home)}`
+          : `${escapeHtml(away)} @ ${escapeHtml(home)}`;
+      const rows = Array.isArray(board.predictions) ? board.predictions : [];
+      host.innerHTML = `
+        <p class="section-lead" style="margin:0 0 0.4rem;">${actual}</p>
+        ${
+          rows.length
+            ? `<table class="tb-pred-table">
+                <thead><tr><th>#</th><th>Player</th><th>Prediction</th><th>Off by</th></tr></thead>
+                <tbody>
+                  ${rows.map((p, i) => `
+                    <tr>
+                      <td>${i + 1}</td>
+                      <td>${escapeHtml(p.displayName || p.username || 'Player')}</td>
+                      <td>${Number(p.predictedAwayScore)}–${Number(p.predictedHomeScore)}</td>
+                      <td>${p.distance != null ? Number(p.distance) : '—'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>`
+            : '<p class="cfbd-empty">No predictions submitted yet.</p>'
+        }
+      `;
+    }
+
+    async function loadAdminTiebreakerPredictions(weekId) {
+      const host = document.getElementById('tiebreakerPredictions');
+      if (!host) return;
+      if (!weekId) {
+        host.innerHTML = '';
+        return;
+      }
+      host.innerHTML = '<p class="cfbd-empty">Loading tiebreaker predictions…</p>';
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/tiebreaker?weekId=${encodeURIComponent(weekId)}`, {
+          headers: adminAuthHeaders(false),
+        });
+        if (checkAdminFetch(res)) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || res.statusText);
+        renderAdminTiebreakerPredictions(data);
+      } catch (e) {
+        host.innerHTML = `<p style="color:var(--admin-danger);">${escapeHtml(e.message)}</p>`;
+      }
+    }
+
     async function loadSavedGamesForSelection() {
       const weekId = selectedWeekId();
       const el = document.getElementById('savedGamesContainer');
@@ -3482,8 +3553,10 @@
         el.className = '';
         el.innerHTML = '<p class="cfbd-empty">Select a week.</p>';
         syncTiebreakerGameOptions([], null);
+        loadAdminTiebreakerPredictions(null);
         return;
       }
+      loadAdminTiebreakerPredictions(weekId);
       el.className = 'loading';
       el.innerHTML = 'Loading…';
       try {

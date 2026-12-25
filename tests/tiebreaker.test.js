@@ -10,6 +10,7 @@ const {
   parseTiebreakerScores,
   scoreDistance,
   compareTiebreakerDistance,
+  rankTiebreakerPredictions,
 } = require(path.join(__dirname, "../netlify/functions/_lib/tiebreaker"));
 const { rankRows } = require(path.join(__dirname, "../netlify/functions/db"));
 
@@ -96,5 +97,19 @@ describe("season ranking with tiebreaker", () => {
     );
     assert.equal(rows[0].username, "hastb");
     assert.equal(compareTiebreakerDistance(rows[0], rows[1]), -1);
+  });
+});
+
+describe("tiebreaker prediction board order", () => {
+  it("sorts closest predictions first", () => {
+    const ranked = rankTiebreakerPredictions([
+      { username: "far", predictedAwayScore: 14, predictedHomeScore: 52, distance: 28 },
+      { username: "close", predictedAwayScore: 20, predictedHomeScore: 31, distance: 13 },
+      { username: "mid", predictedAwayScore: 14, predictedHomeScore: 35, distance: 15 },
+    ]);
+    assert.deepEqual(
+      ranked.map((r) => r.username),
+      ["close", "mid", "far"]
+    );
   });
 });
