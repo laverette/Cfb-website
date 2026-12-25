@@ -33,10 +33,14 @@ function scoreDistance(predictedAway, predictedHome, actualAway, actualHome) {
 function compareTiebreakerDistance(a, b) {
   const da = a && a.tiebreakerDistance != null && Number.isFinite(Number(a.tiebreakerDistance))
     ? Number(a.tiebreakerDistance)
-    : null;
+    : a && a.distance != null && Number.isFinite(Number(a.distance))
+      ? Number(a.distance)
+      : null;
   const db = b && b.tiebreakerDistance != null && Number.isFinite(Number(b.tiebreakerDistance))
     ? Number(b.tiebreakerDistance)
-    : null;
+    : b && b.distance != null && Number.isFinite(Number(b.distance))
+      ? Number(b.distance)
+      : null;
   if (da == null && db == null) return 0;
   if (da == null) return 1;
   if (db == null) return -1;
@@ -44,9 +48,20 @@ function compareTiebreakerDistance(a, b) {
   return 0;
 }
 
+function rankTiebreakerPredictions(rows) {
+  return [...(rows || [])].sort((a, b) => {
+    const byDistance = compareTiebreakerDistance(a, b);
+    if (byDistance !== 0) return byDistance;
+    const an = String(a.displayName || a.username || "").toLowerCase();
+    const bn = String(b.displayName || b.username || "").toLowerCase();
+    return an.localeCompare(bn);
+  });
+}
+
 module.exports = {
   toScore,
   parseTiebreakerScores,
   scoreDistance,
   compareTiebreakerDistance,
+  rankTiebreakerPredictions,
 };

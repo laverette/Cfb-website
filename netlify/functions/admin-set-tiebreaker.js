@@ -1,20 +1,39 @@
 /**
+ * GET /api/admin/tiebreaker?weekId= — admin view of everyone's predictions (even before lock)
  * PUT /api/admin/tiebreaker
  * Body: { weekId, enabled: boolean, gameId?: number|null }
  * When enabled, gameId must be a game on that week. Clears other weeks'
  * tiebreaker in the same season so only one season-end game is active.
  */
-const { getSupabase, dbError, loadGamesByWeek } = require("./db");
+const { getSupabase, dbError, loadGamesByWeek, loadWeekTiebreakerBoard } = require("./db");
 const { json, parseJsonBody } = require("./_http");
 const { requireAdmin } = require("./_auth");
 
 exports.handler = async (event) => {
+  const authErr = requireAdmin(event);
+  if (authErr) return authErr;
+
+  if (event.httpMethod === "GET") {
+    const q = event.queryStringParameters || {};
+    const weekId = parseInt(String(q.weekId ?? q.week_id ?? ""), 10);
+    if (!Number.isFinite(weekId) || weekId < 1) {
+      return json(400, { error: "weekId is required" });
+    }
+    try {
+      const board = await loadWeekTiebreakerBoard(weekId, { reveal: true });
+      return json(200, board);
+    } catch (err) {
+      console.error("admin-tiebreaker GET:", err);
+      if (err.code === "NO_DATABASE_URL") {
+        return json(500, { error: "Server misconfiguration" });
+      }
+      return json(500, { error: "Internal server error" });
+    }
+  }
+
   if (event.httpMethod !== "PUT" && event.httpMethod !== "POST") {
     return json(405, { error: "Method not allowed" });
   }
-
-  const authErr = requireAdmin(event);
-  if (authErr) return authErr;
 
   const body = parseJsonBody(event);
   if (!body || typeof body !== "object") {

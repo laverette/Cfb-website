@@ -76,6 +76,8 @@
       </div>
     </details>
 
+    <section id="tiebreakerBoard" class="section-card lb-tb-card" hidden></section>
+
     <section class="section-card lb-board-card">
       <div class="lb-board-head">
         <div>
@@ -360,11 +362,74 @@
       return rows;
     }
 
+    function tbScoreLabel(entry) {
+      if (entry.tiebreakerAwayScore == null || entry.tiebreakerHomeScore == null) return '—';
+      const dist =
+        entry.tiebreakerDistance != null && Number.isFinite(Number(entry.tiebreakerDistance))
+          ? ` · off by ${Number(entry.tiebreakerDistance)}`
+          : '';
+      return `${Number(entry.tiebreakerAwayScore)}–${Number(entry.tiebreakerHomeScore)}${dist}`;
+    }
+
+    function renderTiebreakerBoard(tb) {
+      const host = document.getElementById('tiebreakerBoard');
+      if (!host) return;
+      if (!tb || !tb.enabled) {
+        host.hidden = true;
+        host.innerHTML = '';
+        return;
+      }
+      const away = escapeHtml(tb.awayTeamName || 'Away');
+      const home = escapeHtml(tb.homeTeamName || 'Home');
+      const actual =
+        tb.actualAwayScore != null && tb.actualHomeScore != null
+          ? `${away} ${Number(tb.actualAwayScore)} – ${Number(tb.actualHomeScore)} ${home}`
+          : `${away} @ ${home}`;
+      if (!tb.revealed) {
+        host.hidden = false;
+        host.innerHTML = `
+          <h2 class="gold-heading" style="margin:0 0 0.35rem;">Season tiebreaker</h2>
+          <p class="lb-hint">${actual}. Predictions show after picks lock.</p>
+        `;
+        return;
+      }
+      const rows = Array.isArray(tb.predictions) ? tb.predictions : [];
+      host.hidden = false;
+      host.innerHTML = `
+        <h2 class="gold-heading" style="margin:0 0 0.35rem;">Season tiebreaker</h2>
+        <p class="lb-hint">Final: ${actual}. Closest combined score error breaks season ties.</p>
+        ${
+          rows.length
+            ? `<ol class="lb-tb-list">${rows
+                .map((p, i) => {
+                  const name = escapeHtml(p.displayName || p.username || 'Player');
+                  const href = p.username
+                    ? `user-profile.html?username=${encodeURIComponent(p.username)}`
+                    : '#';
+                  const dist =
+                    p.distance != null && Number.isFinite(Number(p.distance))
+                      ? `<span class="lb-tb-dist">off by ${Number(p.distance)}</span>`
+                      : '';
+                  return `<li>
+                    <span class="lb-tb-rank">${i + 1}</span>
+                    <a href="${href}">${name}</a>
+                    <strong>${Number(p.predictedAwayScore)}–${Number(p.predictedHomeScore)}</strong>
+                    ${dist}
+                  </li>`;
+                })
+                .join('')}</ol>`
+            : '<p class="lb-empty">No tiebreaker predictions yet.</p>'
+        }
+      `;
+    }
+
     function renderTable() {
       const body = document.getElementById('boardBody');
       const me = currentUser();
       const myId = me && me.id != null ? Number(me.id) : null;
       const entries = sortedFilteredEntries();
+      const showTbCol = (activeScope === 'season' || activeScope === 'year' || activeScope === 'all') &&
+        latestEntries.some((e) => e.tiebreakerAwayScore != null);
 
       if (!latestEntries.length) {
         body.innerHTML = '<p class="lb-empty">No users yet.</p>';
@@ -388,6 +453,7 @@
                 <th>Form</th>
                 <th>Best</th>
                 <th>Pending</th>
+                ${showTbCol ? '<th>Tiebreaker</th>' : ''}
               </tr>
             </thead>
             <tbody>
@@ -397,6 +463,9 @@
                 const streakN = Number(e.currentStreak) || 0;
                 const streakInline =
                   streakN === 0 ? 'Even' : streakN > 0 ? `+${streakN}` : String(streakN);
+                const tbCell = showTbCol
+                  ? `<td class="lb-tb" data-label="Tiebreaker">${tbScoreLabel(e)}</td>`
+                  : '';
                 return `
                   <tr class="${isMe ? 'is-me' : ''} ${temp.className}-row">
                     <td class="lb-rank" data-label="#">${rankMedal(e.rank)}</td>
@@ -417,6 +486,7 @@
                     <td class="lb-form-cell" data-label="Form">${formDots(e.recentForm)}</td>
                     <td class="lb-best" data-label="Best">${e.bestStreak ? `🔥 ${e.bestStreak}` : '—'}</td>
                     <td class="lb-pending" data-label="Pending">${e.pendingPicks || 0}</td>
+                    ${tbCell}
                   </tr>
                 `;
               }).join('')}
@@ -435,6 +505,7 @@
       latestHighlights = data.highlights || { hottest: [], coldest: [] };
       renderPodium(latestEntries);
       renderHighlights(latestHighlights);
+      renderTiebreakerBoard(data.tiebreaker);
       renderTable();
     }
 
